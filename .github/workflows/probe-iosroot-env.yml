@@ -13,7 +13,7 @@ jobs:
           echo === FUSE ===
           ls -l /dev/fuse || true
           echo === APT ===
-          apt-get update -qq
+          sudo apt-get update -qq
           apt-cache policy apfs-fuse hfsprogs rsync | head -40
           echo === MODPROBE ===
           sudo modprobe hfsplus 2>&1 || true
