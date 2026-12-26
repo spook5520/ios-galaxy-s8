@@ -1,0 +1,33 @@
+name: Build minimal HFS+ root probe
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Make 64MiB HFS+ root
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq hfsprogs
+          sudo modprobe hfsplus
+          truncate -s 64M min-root.img
+          mkfs.hfsplus -s -J -v iOSRoot min-root.img
+          mnt=$(mktemp -d)
+          sudo mount -t hfsplus -o loop,force min-root.img "$mnt"
+          sudo mkdir -p "$mnt/sbin" "$mnt/private/var/db" "$mnt/System/Library/CoreServices"
+          printf '#!/bin/sh\n' | sudo tee "$mnt/sbin/launchd" >/dev/null
+          sudo chmod 755 "$mnt/sbin/launchd"
+          sync
+          sudo umount "$mnt"
+          fsck.hfsplus -f -y min-root.img | grep -v 'Illegal name' || true
+          fsck.hfsplus -f -n min-root.img
+          gzip -9 -c min-root.img > min-root.img.gz
+          ls -lh min-root.img min-root.img.gz
+          sha256sum min-root.img min-root.img.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: min-root
+          path: min-root.img.gz
+          if-no-files-found: error
