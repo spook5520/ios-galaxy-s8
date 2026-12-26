@@ -1,0 +1,22 @@
+name: Probe iOS root build env
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Disk and kernel
+        run: |
+          df -h / /mnt /tmp
+          echo === FUSE ===
+          ls -l /dev/fuse || true
+          echo === APT ===
+          apt-get update -qq
+          apt-cache policy apfs-fuse hfsprogs rsync | head -40
+          echo === MODPROBE ===
+          sudo modprobe hfsplus 2>&1 || true
+          lsmod | grep -E 'hfsplus|fuse' || true
+          echo === CDN ===
+          curl -sI --max-time 20 "https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77006/1158E502-D76D-4226-AA06-ED5E30CD1111/iPhone10,3,iPhone10,6_16.7.16_20H392_Restore.ipsw" | head -8
