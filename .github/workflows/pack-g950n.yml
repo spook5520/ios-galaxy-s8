@@ -39,8 +39,9 @@ jobs:
       - name: Build S8 shim and pack BOOT
         run: |
           set -euo pipefail
-          K=$(find xnu-out -type f -name 'kernel.development.*' ! -path '*/.link/*' ! -name '*.exp' ! -name '*.link' ! -name '*.dSYM' ! -name '*.disasm' ! -name '*.lse.txt' | head -1)
-          [ -n "$K" ] || { echo "no kernel.development.* in artifact"; exit 1; }
+          K=$(find xnu-out -maxdepth 1 -type f -name 'kernel.development.*' -print -quit)
+          [ -n "$K" ] || { echo "no kernel.development.* in artifact root"; exit 1; }
+          file "$K"
           echo "kernel=$K"
           mkdir -p out
           bash tools/dreamlte/make-boot.sh "$K" assets/boot-sda7-g950n.img out/s8-ios-g950n-boot.img \
