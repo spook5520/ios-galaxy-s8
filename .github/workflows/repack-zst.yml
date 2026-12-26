@@ -1,0 +1,79 @@
+name: Repack G950N rootfs as zstd
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  repack:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ secrets.ASSETS_TOKEN }}
+    steps:
+      - name: Download existing raw parts
+        run: |
+          mkdir -p "$RUNNER_TEMP/raw" "$RUNNER_TEMP/out"
+          cd "$RUNNER_TEMP/raw"
+          gh release download ios16-root-20H392 -R spook5520/g950n-xnu-assets -p 'part-*' -p 'sha256sums.txt'
+          grep 'part-' sha256sums.txt | sha256sum -c - 2>&1 | tail -15
+          ls -l
+          cat part-00.part part-01.part part-02.part part-03.part part-04.part part-05.part part-06.part part-07.part part-08.part part-09.part part-10.part part-11.part part-12.part > "$RUNNER_TEMP/nonzero-chunks.tar"
+          ls -l "$RUNNER_TEMP/nonzero-chunks.tar"
+          df -h "$RUNNER_TEMP"
+
+      - name: Extract manifest and compress
+        run: |
+          cd "$RUNNER_TEMP"
+          tar -xf nonzero-chunks.tar -C out ios16-root.json
+          TAR_SHA=$(sha256sum nonzero-chunks.tar | awk '{print $1}')
+          TAR_SIZE=$(stat -c %s nonzero-chunks.tar)
+          echo "TAR_SHA=$TAR_SHA TAR_SIZE=$TAR_SIZE"
+          which zstd || (sudo apt-get update -qq && sudo apt-get install -y -qq zstd)
+          time zstd -T4 -15 --long=25 --no-progress -f nonzero-chunks.tar -o out/root.tar.zst
+          rm -f nonzero-chunks.tar
+          ZST_SHA=$(sha256sum out/root.tar.zst | awk '{print $1}')
+          ZST_SIZE=$(stat -c %s out/root.tar.zst)
+          echo "ZST_SHA=$ZST_SHA ZST_SIZE=$ZST_SIZE"
+          echo "$TAR_SHA $TAR_SIZE $ZST_SHA $ZST_SIZE" > out/sizes.txt
+          ls -l out
+
+      - name: Split and build manifest
+        run: |
+          cd "$RUNNER_TEMP/out"
+          read TAR_SHA TAR_SIZE ZST_SHA ZST_SIZE < sizes.txt
+          split -b 1900M -d --additional-suffix=.zstpart root.tar.zst rootzst-
+          rm -f root.tar.zst
+          ZST_SHA="$ZST_SHA" ZST_SIZE="$ZST_SIZE" TAR_SHA="$TAR_SHA" TAR_SIZE="$TAR_SIZE" python3 - <<'PY'
+          import glob, hashlib, json, os
+          def sha(p):
+              h = hashlib.sha256()
+              with open(p, 'rb') as f:
+                  for b in iter(lambda: f.read(1 << 20), b''):
+                      h.update(b)
+              return h.hexdigest()
+          pieces = []
+          for p in sorted(glob.glob('rootzst-*.zstpart')):
+              pieces.append({'name': p, 'size': os.path.getsize(p), 'sha256': sha(p)})
+          m = {
+              'format': 'zstd-stream',
+              'zstd_level': '-15 --long=25',
+              'tar_size': int(os.environ['TAR_SIZE']),
+              'tar_sha256': os.environ['TAR_SHA'],
+              'zst_size': int(os.environ['ZST_SIZE']),
+              'zst_sha256': os.environ['ZST_SHA'],
+              'pieces': pieces,
+          }
+          json.dump(m, open('manifest.json', 'w'), indent=1)
+          print(json.dumps(m, indent=1))
+          PY
+          ls -l
+
+      - name: Upload to new release
+        run: |
+          cd "$RUNNER_TEMP/out"
+          TAG=ios16-root-20H392-zstd
+          gh release view "$TAG" -R spook5520/g950n-xnu-assets >/dev/null 2>&1 || \
+            gh release create "$TAG" -R spook5520/g950n-xnu-assets --title "iOS 16.7.16 rootfs zstd" --notes "zstd-compressed transfer copy of ios16-root-20H392"
+          gh release upload "$TAG" -R spook5520/g950n-xnu-assets --clobber manifest.json ios16-root.json
+          gh release upload "$TAG" -R spook5520/g950n-xnu-assets --clobber rootzst-*.zstpart
+          gh release view "$TAG" -R spook5520/g950n-xnu-assets | head -40
