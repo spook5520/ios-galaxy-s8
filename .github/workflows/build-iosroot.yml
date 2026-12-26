@@ -40,10 +40,12 @@ jobs:
           python3 tools/a5xelte-inspect-ipsw.py "$RUNNER_TEMP/ios/ipsw.ipsw" --device-class d22ap
 
       - name: Extract OS / SystemOS / AppOS DMGs
+        env:
+          IPSW_PATH: ${{ runner.temp }}/ios/ipsw.ipsw
         run: |
           python3 - <<'PY' > "$RUNNER_TEMP/ios/paths.env"
-          import plistlib, zipfile
-          p = '"$RUNNER_TEMP/ios/ipsw.ipsw"'.strip('"')
+          import os, plistlib, zipfile
+          p = os.environ['IPSW_PATH']
           with zipfile.ZipFile(p) as z:
               m = plistlib.loads(z.read('BuildManifest.plist'))
           ident = next(i for i in m['BuildIdentities']
