@@ -39,7 +39,7 @@ jobs:
       - name: Build S8 shim and pack BOOT
         run: |
           set -euo pipefail
-          K=$(find xnu-out -type f -name 'kernel.development.*' ! -name '*.link' ! -name '*.dSYM' ! -name '*.disasm' ! -name '*.lse.txt' | head -1)
+          K=$(find xnu-out -type f -name 'kernel.development.*' ! -path '*/.link/*' ! -name '*.exp' ! -name '*.link' ! -name '*.dSYM' ! -name '*.disasm' ! -name '*.lse.txt' | head -1)
           [ -n "$K" ] || { echo "no kernel.development.* in artifact"; exit 1; }
           echo "kernel=$K"
           mkdir -p out
