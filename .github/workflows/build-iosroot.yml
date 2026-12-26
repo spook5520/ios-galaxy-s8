@@ -72,8 +72,8 @@ jobs:
       - name: Build HFS+ iOS root image
         run: |
           cd "$RUNNER_TEMP/ios"
-          sudo "$GITHUB_WORKSPACE/tools/mkiosroot.sh" os.dmg sysos.dmg appos.dmg ios16-root.img 16G
-          sudo "$GITHUB_WORKSPACE/tools/dreamlte/finish-iosroot.sh" ios16-root.img
+          sudo bash "$GITHUB_WORKSPACE/tools/mkiosroot.sh" os.dmg sysos.dmg appos.dmg ios16-root.img 16G
+          sudo bash "$GITHUB_WORKSPACE/tools/dreamlte/finish-iosroot.sh" ios16-root.img
           sudo chown "$USER:$USER" ios16-root.img
           ls -lh ios16-root.img
 
