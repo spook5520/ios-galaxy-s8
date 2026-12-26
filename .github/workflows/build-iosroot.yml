@@ -1,0 +1,111 @@
+name: Build G950N iOS 16.7.16 rootfs
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  iosroot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ secrets.ASSETS_TOKEN }}
+      IPSW_URL: https://updates.cdn-apple.com/2025FallFCS/fullrestores/122-77006/1158E502-D76D-4226-AA06-ED5E30CD1111/iPhone10,3,iPhone10,6_16.7.16_20H392_Restore.ipsw
+      IPSW_SHA: ece1194f7e233e9109c5790a8d23a4564a10a254e15ec5b09978a343265568fb
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake g++ libfuse3-dev zlib1g-dev libbz2-dev \
+            hfsprogs rsync unzip curl python3
+          sudo modprobe hfsplus
+          # GNU install in mkiosroot.sh needs a passwd entry for uid 272 (_logd)
+          sudo groupadd -g 272 _logd 2>/dev/null || true
+          sudo useradd -u 272 -g 272 -M -s /usr/sbin/nologin _logd 2>/dev/null || true
+          id 272
+
+      - name: Build apfs-fuse from source
+        run: |
+          git clone --depth 1 https://github.com/sgan81/apfs-fuse.git "$RUNNER_TEMP/apfs-fuse"
+          cmake -S "$RUNNER_TEMP/apfs-fuse" -B "$RUNNER_TEMP/apfs-fuse/build" -DUSE_FUSE3=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/apfs-fuse/build" -j4
+          sudo cmake --install "$RUNNER_TEMP/apfs-fuse/build"
+          apfs-fuse --version 2>&1 | head -3 || true
+
+      - name: Download and verify iOS 16.7.16 IPSW
+        run: |
+          mkdir -p "$RUNNER_TEMP/ios"
+          curl -fL --retry 3 -C - -o "$RUNNER_TEMP/ios/ipsw.ipsw" "$IPSW_URL"
+          echo "$IPSW_SHA  $RUNNER_TEMP/ios/ipsw.ipsw" | sha256sum -c -
+          python3 tools/a5xelte-inspect-ipsw.py "$RUNNER_TEMP/ios/ipsw.ipsw" --device-class d22ap
+
+      - name: Extract OS / SystemOS / AppOS DMGs
+        run: |
+          python3 - <<'PY' > "$RUNNER_TEMP/ios/paths.env"
+          import plistlib, zipfile
+          p = '"$RUNNER_TEMP/ios/ipsw.ipsw"'.strip('"')
+          with zipfile.ZipFile(p) as z:
+              m = plistlib.loads(z.read('BuildManifest.plist'))
+          ident = next(i for i in m['BuildIdentities']
+                       if i['Info']['DeviceClass'].lower() == 'd22ap')
+          man = ident['Manifest']
+          def path(*keys):
+              for k in keys:
+                  if k in man and isinstance(man[k], dict) and 'Info' in man[k]:
+                      return man[k]['Info']['Path']
+              raise SystemExit('missing key: ' + str(keys))
+          for name, keys in [('os', ('OS',)), ('sysos', ('SystemOS', 'Cryptex1,SystemOS')),
+                             ('appos', ('AppOS', 'Cryptex1,AppOS'))]:
+              print(f'{name.upper()}_MEMBER={path(*keys)}')
+          PY
+          cat "$RUNNER_TEMP/ios/paths.env"
+          . "$RUNNER_TEMP/ios/paths.env"
+          cd "$RUNNER_TEMP/ios"
+          unzip -p ipsw.ipsw "$OS_MEMBER" > os.dmg
+          unzip -p ipsw.ipsw "$SYSOS_MEMBER" > sysos.dmg
+          unzip -p ipsw.ipsw "$APPOS_MEMBER" > appos.dmg
+          ls -lh *.dmg
+          rm -f ipsw.ipsw
+
+      - name: Build HFS+ iOS root image
+        run: |
+          cd "$RUNNER_TEMP/ios"
+          sudo "$GITHUB_WORKSPACE/tools/mkiosroot.sh" os.dmg sysos.dmg appos.dmg ios16-root.img 16G
+          sudo "$GITHUB_WORKSPACE/tools/dreamlte/finish-iosroot.sh" ios16-root.img
+          sudo chown "$USER:$USER" ios16-root.img
+          ls -lh ios16-root.img
+
+      - name: Package nonzero 32MiB chunks and split for release
+        run: |
+          cd "$RUNNER_TEMP/ios"
+          python3 "$GITHUB_WORKSPACE/tools/dreamlte/chunk-manifest.py" ios16-root.img ios16-root.json 32
+          mkdir -p chunks
+          python3 - <<'PY'
+          import json, os, shutil
+          m = json.load(open('ios16-root.json'))
+          size = m['chunk_mib'] << 20
+          with open('ios16-root.img', 'rb') as f:
+              for c in m['chunks']:
+                  if c['zero']:
+                      continue
+                  f.seek(c['i'] * size)
+                  data = f.read(size)
+                  assert len(data) == size
+                  with open(f'chunks/chunk_{c["i"]:04d}.bin', 'wb') as o:
+                      o.write(data)
+          print('nonzero chunks:', len(os.listdir('chunks')))
+          PY
+          tar -cf nonzero-chunks.tar chunks ios16-root.json
+          rm -rf chunks ios16-root.img os.dmg sysos.dmg appos.dmg
+          split -b 960M -d --additional-suffix=.part nonzero-chunks.tar part-
+          rm -f nonzero-chunks.tar
+          sha256sum part-* ios16-root.json > sha256sums.txt
+          ls -lh part-* sha256sums.txt
+
+      - name: Upload parts to private asset release
+        run: |
+          cd "$RUNNER_TEMP/ios"
+          gh release view ios16-root-20H392 -R spook5520/g950n-xnu-assets >/dev/null 2>&1 || \
+            gh release create ios16-root-20H392 -R spook5520/g950n-xnu-assets --title "iOS 16.7.16 rootfs for G950N" --notes "HFS+ 16G root built from Apple iPhone10,3,iPhone10,6_16.7.16_20H392_Restore.ipsw"
+          gh release upload ios16-root-20H392 -R spook5520/g950n-xnu-assets --clobber sha256sums.txt part-*
+          gh release view ios16-root-20H392 -R spook5520/g950n-xnu-assets | head -30
