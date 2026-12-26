@@ -1,0 +1,58 @@
+name: Pack G950N XNU BOOT
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: "xnu workflow run id to take kernel.development.* from"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  pack:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ secrets.ASSETS_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cross toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu python3
+
+      - name: Fetch G950N stock BOOT and firmware assets
+        run: |
+          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/spook5520/g950n-xnu-assets.git" assets
+          ls -l assets
+
+      - name: Download XNU kernel artifact
+        run: |
+          gh run download "${{ inputs.source_run }}" -R spook5520/ios-galaxy-s8 -n xnu-kernel -D xnu-out
+          find xnu-out -maxdepth 3 -type f | head -30
+
+      - name: Build S8 shim and pack BOOT
+        run: |
+          set -euo pipefail
+          K=$(find xnu-out -type f -name 'kernel.development.*' ! -name '*.link' ! -name '*.dSYM' ! -name '*.disasm' ! -name '*.lse.txt' | head -1)
+          [ -n "$K" ] || { echo "no kernel.development.* in artifact"; exit 1; }
+          echo "kernel=$K"
+          mkdir -p out
+          bash tools/dreamlte/make-boot.sh "$K" assets/boot-sda7-g950n.img out/s8-ios-g950n-boot.img \
+            debug=0xc serial=3 cpus=4 keepsyms=1 -enable_kprintf_spam -noprogress \
+            rd=ufsroot0 ufsroot=USERDATA \
+            unentitled_ios_sim_launch=1 ignition_level=1 wdt_test=no_user_checkin \
+            ufsrw=1 rootrw=1 launchd_unsecure_cache=1 wdt=-1 \
+            a5touchprobe=0 a5fb_keep_on=1 a5fb_noconsole=1 sweetfb_native=1
+          sha256sum out/s8-ios-g950n-boot.img
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: g950n-xnu-boot
+          path: out/s8-ios-g950n-boot.img
+          if-no-files-found: error
